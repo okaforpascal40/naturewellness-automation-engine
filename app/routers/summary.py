@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
@@ -30,14 +31,21 @@ _MAX_TOKENS = 300
 _CACHE: dict[str, str] = {}
 _CACHE_MAX = 500
 
+# Shared by the system prompt and the user prompt so the two cannot drift apart.
+_STYLE = (
+    "Write in a clear, professional and measured tone, like a short briefing "
+    "from a nutrition scientist. Use plain sentences of varied length in one "
+    "paragraph. Do not use em dashes or en dashes; use commas, full stops or "
+    "brackets instead. Avoid hype words such as remarkable, powerful, "
+    "promising, amazing, incredible or exciting."
+)
+
 _SYSTEM = (
     "You are a nutrition science communicator writing for a general audience. "
     "You never claim that a food cures, treats or prevents disease. You write "
     "in clear, accessible language using hedged phrasing such as 'may support', "
-    "'evidence suggests' and 'associated with'. Write in a flowing editorial "
-    "style using em-dashes (—) for parenthetical phrases, varied sentence "
-    "lengths, and natural paragraph breaks. You never use bullet points or "
-    "headings."
+    f"'evidence suggests' and 'associated with'. {_STYLE} You never use bullet "
+    "points or headings."
 )
 
 
@@ -98,11 +106,9 @@ def _build_prompt(req: SummaryRequest) -> str:
         f"Key phytochemicals: {', '.join(req.top_phytochemicals[:3]) or 'not specified'}\n"
         f"Gene targets: {', '.join(req.top_genes[:3]) or 'not specified'}\n"
         f"Evidence strength: {req.evidence_grade or 'mixed'}\n\n"
-        "Write in a flowing editorial style using em-dashes (—) for "
-        "parenthetical phrases, varied sentence lengths, and natural paragraph "
-        "breaks. Never claim cure or treatment. Use phrases like 'may support', "
-        "'evidence suggests', 'associated with'. Keep it under 80 words. No "
-        "bullet points or headings. Return only the summary text."
+        f"{_STYLE} Never claim cure, treatment or prevention. Use phrases like "
+        "'may support', 'evidence suggests', 'associated with'. Keep it under "
+        "80 words. No bullet points or headings. Return only the summary text."
     )
 
 
@@ -158,7 +164,7 @@ async def generate_summary(request: SummaryRequest) -> SummaryResponse:
             detail="Could not generate a summary for this condition.",
         )
 
-    text = _first_text(message.content)
+    text = _clean_summary(_first_text(message.content))
     if not text:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -170,6 +176,21 @@ async def generate_summary(request: SummaryRequest) -> SummaryResponse:
     _CACHE[key] = text
 
     return SummaryResponse(summary=text, model=_MODEL, cached=False)
+
+
+def _clean_summary(text: str) -> str:
+    """Replace em and en dashes with commas and tidy the punctuation left behind.
+
+    The prompt already forbids these dashes; this guarantees it when the model
+    slips. Ordinary hyphens, as in "plant-rich", are left alone.
+    """
+    # Number ranges first: a comma would turn "5–10 mg" into two separate doses.
+    text = re.sub(r"(?<=\d)\s*[—–]\s*(?=\d)", " to ", text)
+    text = re.sub(r"\s*[—–]\s*", ", ", text)
+    text = re.sub(r" {2,}", " ", text)
+    text = re.sub(r"\s*,(?:\s*,)+", ",", text)
+    text = re.sub(r"\s*,\s*\.", ".", text)
+    return text.strip(" ,")
 
 
 def _first_text(content: list[Any]) -> str:

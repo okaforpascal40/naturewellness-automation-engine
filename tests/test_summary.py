@@ -129,12 +129,12 @@ def test_prompt_carries_the_guardrails(
     client.post("/api/v1/summary", json=PAYLOAD)
 
     call = _FakeClient.last.messages.calls[0]
-    assert "never claim cure or treatment" in call["messages"][0]["content"].lower()
+    assert "never claim cure, treatment or prevention" in call["messages"][0]["content"].lower()
     assert "cures, treats or prevents" in call["system"].lower()
     assert call["max_tokens"] <= 300
 
 
-def test_prompt_asks_for_editorial_style_with_em_dashes(
+def test_prompt_asks_for_measured_style_without_dashes(
     monkeypatch: pytest.MonkeyPatch, client: TestClient
 ) -> None:
     _install_sdk(monkeypatch, _Message([_Block("ok")]))
@@ -142,9 +142,46 @@ def test_prompt_asks_for_editorial_style_with_em_dashes(
 
     call = _FakeClient.last.messages.calls[0]
     for text in (call["system"], call["messages"][0]["content"]):
-        assert "flowing editorial style using em-dashes (—)" in text
-        assert "varied sentence lengths" in text
-        assert "natural paragraph breaks" in text
+        assert "—" not in text
+        assert "–" not in text
+        assert "using em-dashes" not in text.lower()
+        assert "Do not use em dashes or en dashes" in text
+        assert "clear, professional and measured tone" in text
+        assert "Avoid hype words" in text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "contain—resveratrol, curcumin—may",
+            "contain, resveratrol, curcumin, may",
+        ),
+        ("a plant-rich diet — with berries – may help", "a plant-rich diet, with berries, may help"),
+        ("grapes, — and  berries", "grapes, and berries"),
+        ("may support health —.", "may support health."),
+        ("A plant-rich diet may help.", "A plant-rich diet may help."),
+        ("—", ""),
+        ("about 5–10 mg daily", "about 5 to 10 mg daily"),
+        ("about 1.5 — 2.5 g daily", "about 1.5 to 2.5 g daily"),
+        ("omega-3 and 5-10 mg", "omega-3 and 5-10 mg"),
+    ],
+)
+def test_clean_summary(raw: str, expected: str) -> None:
+    assert summary_module._clean_summary(raw) == expected
+
+
+def test_summary_is_cleaned_before_caching_and_returning(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    _install_sdk(monkeypatch, _Message([_Block("Plant-rich foods—like grapes—may help.")]))
+
+    first = client.post("/api/v1/summary", json=PAYLOAD).json()
+    second = client.post("/api/v1/summary", json=PAYLOAD).json()
+
+    assert first["summary"] == "Plant-rich foods, like grapes, may help."
+    assert second["cached"] is True
+    assert second["summary"] == first["summary"]
 
 
 def test_second_identical_request_is_served_from_cache(
